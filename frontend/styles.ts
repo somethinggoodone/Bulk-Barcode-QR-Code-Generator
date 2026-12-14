@@ -3,6 +3,9 @@ export const EXTENSION_CSS = `
   html, body {
     margin: 0;
     padding: 0;
+    height: 100%;
+    overflow: auto;
+    pointer-events: auto;
     background: #f8fafc;
     color: #0f172a;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
@@ -11,7 +14,10 @@ export const EXTENSION_CSS = `
     -webkit-font-smoothing: antialiased;
   }
   .bbg-shell {
-    min-height: 100vh;
+    min-height: 100%;
+    position: relative;
+    z-index: 1;
+    pointer-events: auto;
     display: flex;
     flex-direction: column;
     background: #f8fafc;

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
 import {
   initializeBlock,
   loadCSSFromString,
@@ -26,7 +26,7 @@ import { BarcodeDesigner } from './components/BarcodeDesigner';
 import { BatchRunner } from './components/BatchRunner';
 import { TriggerManager } from './components/TriggerManager';
 
-loadCSSFromString(EXTENSION_CSS);
+let cssInjected = false;
 
 const KEY_TABLE_ID = 'bbg_tableId';
 const KEY_VIEW_ID = 'bbg_viewId';
@@ -109,11 +109,24 @@ const ExtensionWorkspace: React.FC<WorkspaceProps> = ({
 
   const [tab, setTab] = useState<ExtensionTab>('designer');
 
-  const storedPresets = (globalConfig.get(KEY_PRESETS) as unknown as BarcodePreset[] | undefined) || [];
-  const storedActivePresetId =
-    (globalConfig.get(KEY_ACTIVE_PRESET_ID) as string | undefined) || '';
-  const storedTriggers = (globalConfig.get(KEY_TRIGGERS) as unknown as TriggerRule[] | undefined) || [];
-  const storedLogs = (globalConfig.get(KEY_LOGS) as unknown as AutomationRunLog[] | undefined) || [];
+  const rawPresets = globalConfig.get(KEY_PRESETS);
+  const rawActivePresetId = globalConfig.get(KEY_ACTIVE_PRESET_ID);
+  const rawTriggers = globalConfig.get(KEY_TRIGGERS);
+  const rawLogs = globalConfig.get(KEY_LOGS);
+
+  const storedPresets = useMemo(
+    () => (Array.isArray(rawPresets) ? (rawPresets as unknown as BarcodePreset[]) : []),
+    [rawPresets]
+  );
+  const storedActivePresetId = typeof rawActivePresetId === 'string' ? rawActivePresetId : '';
+  const storedTriggers = useMemo(
+    () => (Array.isArray(rawTriggers) ? (rawTriggers as unknown as TriggerRule[]) : []),
+    [rawTriggers]
+  );
+  const storedLogs = useMemo(
+    () => (Array.isArray(rawLogs) ? (rawLogs as unknown as AutomationRunLog[]) : []),
+    [rawLogs]
+  );
 
   const presets = useMemo(() => {
     const hasForTable = storedPresets.some((p) => p.tableId === table.id);
@@ -467,6 +480,13 @@ const ExtensionWorkspace: React.FC<WorkspaceProps> = ({
 };
 
 function BulkBarcodeGeneratorApp() {
+  useLayoutEffect(() => {
+    if (!cssInjected) {
+      cssInjected = true;
+      loadCSSFromString(EXTENSION_CSS);
+    }
+  }, []);
+
   const base = useBase();
   const globalConfig = useGlobalConfig();
 
@@ -514,4 +534,36 @@ function BulkBarcodeGeneratorApp() {
   );
 }
 
-initializeBlock(() => <BulkBarcodeGeneratorApp />);
+class ExtensionErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { error: Error | null }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div style={{ padding: 20, fontFamily: 'system-ui, sans-serif', color: '#991b1b' }}>
+          <h3 style={{ marginTop: 0 }}>Extension failed to render</h3>
+          <pre style={{ whiteSpace: 'pre-wrap', fontSize: 12 }}>
+            {this.state.error.message}
+          </pre>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+initializeBlock(() => (
+  <ExtensionErrorBoundary>
+    <BulkBarcodeGeneratorApp />
+  </ExtensionErrorBoundary>
+));
