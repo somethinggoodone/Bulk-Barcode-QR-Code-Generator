@@ -1,0 +1,8 @@
+{
+  "name": "Bulk Barcode & QR Code Generator",
+  "description": "Airtable Custom Extension to design barcodes and QR codes, batch-process all rows into attachments, and automate barcode generation with triggers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

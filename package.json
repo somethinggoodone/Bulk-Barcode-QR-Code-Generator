@@ -1,0 +1,26 @@
+{
+  "name": "bulk-barcode-qr-code-generator",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Airtable Custom Extension to design barcodes and QR codes, batch-process rows, and configure automatic triggers.",
+  "scripts": {
+    "dev": "node -e \"require('http').createServer((_,res)=>{res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});res.end('<!doctype html><html><head><title>Bulk Barcode &amp; QR Code Generator</title></head><body style=\\\"font-family:system-ui,sans-serif;padding:32px;color:#0f172a;max-width:640px;margin:0 auto\\\"><h3>Bulk Barcode &amp; QR Code Generator</h3><p>Airtable Custom Extension project ready for GitHub sync and Airtable Blocks CLI (<code>block run</code> / <code>block release</code>).</p></body></html>');}).listen(3000,'0.0.0.0',()=>console.log('Listening on 3000'))\"",
+    "start": "block run",
+    "run": "block run",
+    "release": "block release",
+    "build": "tsc --noEmit",
+    "lint": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@airtable/blocks": "^3.0.1",
+    "@bwip-js/browser": "^4.11.4",
+    "lucide-react": "^0.546.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "typescript": "~5.8.2"
+  }
+}

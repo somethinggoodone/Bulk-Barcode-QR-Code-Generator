@@ -1,0 +1,517 @@
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import {
+  initializeBlock,
+  loadCSSFromString,
+  useBase,
+  useGlobalConfig,
+  useRecords,
+} from '@airtable/blocks/base/ui';
+import {
+  FieldType,
+  type Record as AirtableRecord,
+  type Table,
+  type View,
+} from '@airtable/blocks/base/models';
+import { QrCode, Layers, Zap, Sliders } from 'lucide-react';
+import {
+  AutomationRunLog,
+  BarcodePreset,
+  DEFAULT_OPTIONS,
+  ExtensionTab,
+  TriggerRule,
+} from './types';
+import { EXTENSION_CSS } from './styles';
+import { renderBarcodePngBlob } from './barcodeEngine';
+import { BarcodeDesigner } from './components/BarcodeDesigner';
+import { BatchRunner } from './components/BatchRunner';
+import { TriggerManager } from './components/TriggerManager';
+
+loadCSSFromString(EXTENSION_CSS);
+
+const KEY_TABLE_ID = 'bbg_tableId';
+const KEY_VIEW_ID = 'bbg_viewId';
+const KEY_PRESETS = 'bbg_presets';
+const KEY_ACTIVE_PRESET_ID = 'bbg_activePresetId';
+const KEY_TRIGGERS = 'bbg_triggers';
+const KEY_LOGS = 'bbg_logs';
+
+type GlobalConfigSetValue = Parameters<ReturnType<typeof useGlobalConfig>['setAsync']>[1];
+
+function asGlobalValue(val: unknown): GlobalConfigSetValue {
+  return JSON.parse(JSON.stringify(val)) as GlobalConfigSetValue;
+}
+
+function makeDefaultPreset(table: Table): BarcodePreset {
+  const primaryField = table.getPrimaryFieldIfExists()?.name || table.fields[0]?.name || 'Record ID';
+  const attachmentField = table.fields.find((f) => f.type === FieldType.MULTIPLE_ATTACHMENTS);
+  return {
+    id: `pre_${table.id}_default`,
+    name: `${table.name} Standard Barcode`,
+    tableId: table.id,
+    targetAttachmentFieldId: attachmentField?.id,
+    options: {
+      ...DEFAULT_OPTIONS,
+      text: `{${primaryField}}`,
+    },
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function recordMatchesRule(
+  rec: AirtableRecord,
+  table: Table,
+  rule: TriggerRule
+): boolean {
+  if (rule.eventType === 'record_matches_condition' && rule.conditionFieldName) {
+    const field = table.getFieldByNameIfExists(rule.conditionFieldName);
+    if (!field) return false;
+    const raw = (rec.getCellValueAsString(field) || '').trim();
+    const target = (rule.conditionValue || '').trim();
+    switch (rule.conditionOperator) {
+      case 'equals':
+        return raw.toLowerCase() === target.toLowerCase();
+      case 'not_equals':
+        return raw.toLowerCase() !== target.toLowerCase();
+      case 'contains':
+        return raw.toLowerCase().includes(target.toLowerCase());
+      case 'is_empty':
+        return raw.length === 0;
+      case 'is_not_empty':
+      default:
+        return raw.length > 0;
+    }
+  }
+  return true;
+}
+
+interface WorkspaceProps {
+  table: Table;
+  tables: Table[];
+  selectedViewId: string;
+  onSelectTable: (tableId: string) => void;
+  onSelectView: (viewId: string) => void;
+}
+
+const ExtensionWorkspace: React.FC<WorkspaceProps> = ({
+  table,
+  tables,
+  selectedViewId,
+  onSelectTable,
+  onSelectView,
+}) => {
+  const globalConfig = useGlobalConfig();
+  const activeView: View | null = useMemo(
+    () => (selectedViewId ? table.getViewByIdIfExists(selectedViewId) : null),
+    [table, selectedViewId]
+  );
+
+  const records = useRecords(activeView ? activeView : table);
+
+  const [tab, setTab] = useState<ExtensionTab>('designer');
+
+  const storedPresets = (globalConfig.get(KEY_PRESETS) as unknown as BarcodePreset[] | undefined) || [];
+  const storedActivePresetId =
+    (globalConfig.get(KEY_ACTIVE_PRESET_ID) as string | undefined) || '';
+  const storedTriggers = (globalConfig.get(KEY_TRIGGERS) as unknown as TriggerRule[] | undefined) || [];
+  const storedLogs = (globalConfig.get(KEY_LOGS) as unknown as AutomationRunLog[] | undefined) || [];
+
+  const presets = useMemo(() => {
+    const hasForTable = storedPresets.some((p) => p.tableId === table.id);
+    if (hasForTable) return storedPresets;
+    return [...storedPresets, makeDefaultPreset(table)];
+  }, [storedPresets, table]);
+
+  const tablePresets = useMemo(
+    () => presets.filter((p) => p.tableId === table.id),
+    [presets, table.id]
+  );
+
+  const activePreset = useMemo(() => {
+    return (
+      tablePresets.find((p) => p.id === storedActivePresetId) ||
+      tablePresets[0] ||
+      makeDefaultPreset(table)
+    );
+  }, [tablePresets, storedActivePresetId, table]);
+
+  const setGlobalSafe = useCallback(
+    async (key: string, value: unknown) => {
+      if (!globalConfig.hasPermissionToSet(key)) return;
+      await globalConfig.setAsync(key, asGlobalValue(value));
+    },
+    [globalConfig]
+  );
+
+  const handleSavePreset = async (updated: BarcodePreset) => {
+    const exists = presets.some((p) => p.id === updated.id);
+    const next = exists
+      ? presets.map((p) => (p.id === updated.id ? updated : p))
+      : [...presets, updated];
+    await setGlobalSafe(KEY_PRESETS, next);
+    await setGlobalSafe(KEY_ACTIVE_PRESET_ID, updated.id);
+  };
+
+  const handleCreatePreset = async (created: BarcodePreset) => {
+    const next = [...presets, created];
+    await setGlobalSafe(KEY_PRESETS, next);
+    await setGlobalSafe(KEY_ACTIVE_PRESET_ID, created.id);
+  };
+
+  const handleDeletePreset = async (presetId: string) => {
+    const next = presets.filter((p) => p.id !== presetId);
+    await setGlobalSafe(KEY_PRESETS, next);
+    const nextActive = next.find((p) => p.tableId === table.id);
+    if (nextActive) {
+      await setGlobalSafe(KEY_ACTIVE_PRESET_ID, nextActive.id);
+    }
+  };
+
+  const handleSavePresetFields = async (
+    presetId: string,
+    attachmentFieldId: string,
+    valueFieldId: string
+  ) => {
+    const next = presets.map((p) =>
+      p.id === presetId
+        ? {
+            ...p,
+            targetAttachmentFieldId: attachmentFieldId || undefined,
+            targetValueFieldId: valueFieldId || undefined,
+            updatedAt: new Date().toISOString(),
+          }
+        : p
+    );
+    await setGlobalSafe(KEY_PRESETS, next);
+  };
+
+  const handleLogRun = useCallback(
+    async (log: AutomationRunLog) => {
+      const next = [log, ...storedLogs].slice(0, 40);
+      await setGlobalSafe(KEY_LOGS, next);
+    },
+    [setGlobalSafe, storedLogs]
+  );
+
+  const executeRuleOnRecords = useCallback(
+    async (rule: TriggerRule, candidateRecords: AirtableRecord[]) => {
+      const preset = presets.find((p) => p.id === rule.presetId) || activePreset;
+      const attField =
+        (preset.targetAttachmentFieldId &&
+          table.getFieldByIdIfExists(preset.targetAttachmentFieldId)) ||
+        table.fields.find((f) => f.type === FieldType.MULTIPLE_ATTACHMENTS) ||
+        null;
+
+      if (!attField) {
+        await handleLogRun({
+          id: `log_${Date.now()}`,
+          timestamp: new Date().toISOString(),
+          triggerName: rule.name,
+          source: 'trigger',
+          tableName: table.name,
+          presetName: preset.name,
+          recordsProcessed: 0,
+          recordsSucceeded: 0,
+          recordsFailed: 0,
+          status: 'error',
+          summary: 'Skipped: no Attachment field found in table.',
+        });
+        return;
+      }
+
+      const matched = candidateRecords.filter((rec) => {
+        if (!recordMatchesRule(rec, table, rule)) return false;
+        if (!rule.overwriteExisting) {
+          const existing = rec.getCellValue(attField);
+          if (Array.isArray(existing) && existing.length > 0) return false;
+        }
+        return true;
+      });
+
+      if (matched.length === 0) return;
+
+      let succeeded = 0;
+      for (let i = 0; i < matched.length; i++) {
+        const rec = matched[i];
+        try {
+          if (!table.hasPermissionToUploadAttachmentBlobs(rec, attField)) continue;
+          const rendered = await renderBarcodePngBlob(preset.options, rec, table, i + 1);
+          if (rule.overwriteExisting) {
+            const existing = rec.getCellValue(attField);
+            if (Array.isArray(existing) && existing.length > 0) {
+              const clearPayload = [{ id: rec.id, fields: { [attField.id]: [] } }];
+              if (table.hasPermissionToUpdateRecords(clearPayload)) {
+                await table.updateRecordsAsync(clearPayload);
+              }
+            }
+          }
+          await table.uploadAttachmentBlobsToRecordAsync(rec, attField, [
+            { blob: rendered.blob, filename: rendered.filename },
+          ]);
+          succeeded++;
+        } catch {
+          // continue remaining records
+        }
+      }
+
+      const updatedTriggers = storedTriggers.map((t) =>
+        t.id === rule.id
+          ? { ...t, runCount: t.runCount + 1, lastTriggeredAt: new Date().toISOString() }
+          : t
+      );
+      await setGlobalSafe(KEY_TRIGGERS, updatedTriggers);
+
+      await handleLogRun({
+        id: `log_${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        triggerName: rule.name,
+        source: 'trigger',
+        tableName: table.name,
+        presetName: preset.name,
+        recordsProcessed: matched.length,
+        recordsSucceeded: succeeded,
+        recordsFailed: matched.length - succeeded,
+        status: succeeded === matched.length ? 'success' : succeeded > 0 ? 'partial' : 'error',
+        summary: `Generated ${succeeded}/${matched.length} barcode attachment(s) in "${attField.name}".`,
+      });
+    },
+    [presets, activePreset, table, storedTriggers, setGlobalSafe, handleLogRun]
+  );
+
+  // Live reactive watcher for new records or watched field edits while extension is open
+  const prevSnapshotsRef = useRef<Map<string, string>>(new Map());
+  const initializedTableRef = useRef<string>('');
+
+  useEffect(() => {
+    const activeRules = storedTriggers.filter(
+      (r) => r.enabled && r.tableId === table.id
+    );
+    const currentSnapshots = new Map<string, string>();
+    const watchedFields = activeRules
+      .map((r) => r.watchedFieldName || r.conditionFieldName)
+      .filter((name): name is string => Boolean(name))
+      .map((name) => table.getFieldByNameIfExists(name))
+      .filter((f): f is NonNullable<typeof f> => Boolean(f));
+
+    for (const rec of records) {
+      const fingerprint = watchedFields
+        .map((f) => `${f.id}:${rec.getCellValueAsString(f)}`)
+        .join('|');
+      currentSnapshots.set(rec.id, fingerprint);
+    }
+
+    if (initializedTableRef.current !== table.id) {
+      initializedTableRef.current = table.id;
+      prevSnapshotsRef.current = currentSnapshots;
+      return;
+    }
+
+    if (activeRules.length === 0) {
+      prevSnapshotsRef.current = currentSnapshots;
+      return;
+    }
+
+    const prevMap = prevSnapshotsRef.current;
+    const newRecords: AirtableRecord[] = [];
+    const updatedRecords: AirtableRecord[] = [];
+
+    for (const rec of records) {
+      const prevFp = prevMap.get(rec.id);
+      const currFp = currentSnapshots.get(rec.id) || '';
+      if (prevFp === undefined) {
+        newRecords.push(rec);
+      } else if (prevFp !== currFp) {
+        updatedRecords.push(rec);
+      }
+    }
+
+    prevSnapshotsRef.current = currentSnapshots;
+
+    if (newRecords.length === 0 && updatedRecords.length === 0) return;
+
+    void (async () => {
+      for (const rule of activeRules) {
+        if (rule.eventType === 'record_created' && newRecords.length > 0) {
+          await executeRuleOnRecords(rule, newRecords);
+        } else if (
+          (rule.eventType === 'field_updated' ||
+            rule.eventType === 'record_matches_condition') &&
+          (newRecords.length > 0 || updatedRecords.length > 0)
+        ) {
+          await executeRuleOnRecords(rule, [...newRecords, ...updatedRecords]);
+        }
+      }
+    })();
+  }, [records, storedTriggers, table, executeRuleOnRecords]);
+
+  return (
+    <div className="bbg-shell">
+      <header className="bbg-header bbg-no-print">
+        <div className="bbg-brand">
+          <div className="bbg-brand-icon">
+            <QrCode size={18} />
+          </div>
+          <div>
+            <h1 className="bbg-brand-title">Bulk Barcode & QR Code Generator</h1>
+            <div className="bbg-brand-sub">
+              Design barcodes, process rows in bulk, and automate triggers
+            </div>
+          </div>
+        </div>
+
+        <nav className="bbg-tabs">
+          <button
+            type="button"
+            onClick={() => setTab('designer')}
+            className={`bbg-tab ${tab === 'designer' ? 'active' : ''}`}
+          >
+            <Sliders size={13} />
+            <span>Designer</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('batch')}
+            className={`bbg-tab ${tab === 'batch' ? 'active' : ''}`}
+          >
+            <Layers size={13} />
+            <span>Bulk Process</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('triggers')}
+            className={`bbg-tab ${tab === 'triggers' ? 'active' : ''}`}
+          >
+            <Zap size={13} />
+            <span>Auto Triggers</span>
+          </button>
+        </nav>
+      </header>
+
+      <div className="bbg-context-bar bbg-no-print">
+        <div>
+          <label className="bbg-label">Airtable Table</label>
+          <select
+            value={table.id}
+            onChange={(e) => onSelectTable(e.target.value)}
+            className="bbg-select"
+          >
+            {tables.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label className="bbg-label">Active View</label>
+          <select
+            value={activeView?.id || ''}
+            onChange={(e) => onSelectView(e.target.value)}
+            className="bbg-select"
+          >
+            <option value="">All records in table</option>
+            {table.views.map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      <main className="bbg-main">
+        {tab === 'designer' && (
+          <BarcodeDesigner
+            table={table}
+            records={records}
+            presets={presets}
+            activePreset={activePreset}
+            onSelectPreset={(id) => void setGlobalSafe(KEY_ACTIVE_PRESET_ID, id)}
+            onSavePreset={handleSavePreset}
+            onCreatePreset={handleCreatePreset}
+            onDeletePreset={handleDeletePreset}
+            onRunBatchWithPreset={(saved) => {
+              void setGlobalSafe(KEY_ACTIVE_PRESET_ID, saved.id);
+              setTab('batch');
+            }}
+          />
+        )}
+
+        {tab === 'batch' && (
+          <BatchRunner
+            table={table}
+            view={activeView}
+            records={records}
+            presets={presets}
+            activePreset={activePreset}
+            onSelectPreset={(id) => void setGlobalSafe(KEY_ACTIVE_PRESET_ID, id)}
+            onSavePresetFields={handleSavePresetFields}
+            onLogRun={handleLogRun}
+          />
+        )}
+
+        {tab === 'triggers' && (
+          <TriggerManager
+            table={table}
+            presets={presets}
+            activePreset={activePreset}
+            triggers={storedTriggers}
+            logs={storedLogs}
+            onSaveTriggers={(next) => setGlobalSafe(KEY_TRIGGERS, next)}
+            onTestTrigger={(rule) => executeRuleOnRecords(rule, records.slice(0, 25))}
+          />
+        )}
+      </main>
+    </div>
+  );
+};
+
+function BulkBarcodeGeneratorApp() {
+  const base = useBase();
+  const globalConfig = useGlobalConfig();
+
+  const storedTableId = (globalConfig.get(KEY_TABLE_ID) as string | undefined) || '';
+  const storedViewId = (globalConfig.get(KEY_VIEW_ID) as string | undefined) || '';
+
+  const activeTable = useMemo(
+    () => base.getTableByIdIfExists(storedTableId) || base.tables[0] || null,
+    [base, storedTableId]
+  );
+
+  const handleSelectTable = (tableId: string) => {
+    if (globalConfig.hasPermissionToSet(KEY_TABLE_ID)) {
+      void globalConfig.setAsync(KEY_TABLE_ID, tableId);
+    }
+    if (globalConfig.hasPermissionToSet(KEY_VIEW_ID)) {
+      void globalConfig.setAsync(KEY_VIEW_ID, '');
+    }
+  };
+
+  const handleSelectView = (viewId: string) => {
+    if (globalConfig.hasPermissionToSet(KEY_VIEW_ID)) {
+      void globalConfig.setAsync(KEY_VIEW_ID, viewId);
+    }
+  };
+
+  if (!activeTable) {
+    return (
+      <div className="bbg-shell" style={{ padding: 24 }}>
+        <div className="bbg-alert bbg-alert-warn">
+          No tables available in this Airtable base.
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <ExtensionWorkspace
+      table={activeTable}
+      tables={base.tables}
+      selectedViewId={storedViewId}
+      onSelectTable={handleSelectTable}
+      onSelectView={handleSelectView}
+    />
+  );
+}
+
+initializeBlock(() => <BulkBarcodeGeneratorApp />);
