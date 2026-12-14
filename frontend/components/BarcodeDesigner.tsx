@@ -51,7 +51,7 @@ const COLOR_PRESETS = [
   '#334155',
   '#64748b',
   '#ffffff',
-  '#1d4ed8',
+  '#166ee1',
   '#0369a1',
   '#0f766e',
   '#15803d',
@@ -474,8 +474,8 @@ export const BarcodeDesigner: React.FC<BarcodeDesignerProps> = ({
                   width: 28,
                   height: 28,
                   borderRadius: 6,
-                  background: '#eff6ff',
-                  color: '#1d4ed8',
+                  background: '#eef5ff',
+                  color: '#166ee1',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -555,8 +555,8 @@ export const BarcodeDesigner: React.FC<BarcodeDesignerProps> = ({
 
             <div
               style={{
-                border: '1px solid #e2e8f0',
-                background: '#f8fafc',
+                border: '1px solid #e2e5ea',
+                background: '#f7f8fa',
                 borderRadius: 7,
                 padding: '8px 10px',
                 fontSize: 11,
@@ -573,7 +573,7 @@ export const BarcodeDesigner: React.FC<BarcodeDesignerProps> = ({
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
                 <span style={{ color: '#64748b' }}>Evaluated Data</span>
-                <span className="bbg-mono" style={{ fontWeight: 600, color: '#1d4ed8' }}>
+                <span className="bbg-mono" style={{ fontWeight: 600, color: '#166ee1' }}>
                   {evaluatedText}
                 </span>
               </div>
@@ -591,9 +591,9 @@ export const BarcodeDesigner: React.FC<BarcodeDesignerProps> = ({
                     onClick={() => selectSymbology(sym)}
                     className="bbg-btn bbg-btn-sm"
                     style={{
-                      borderColor: options.bcid === sym ? '#2563eb' : '#cbd5e1',
-                      background: options.bcid === sym ? '#eff6ff' : '#ffffff',
-                      color: options.bcid === sym ? '#1d4ed8' : '#334155',
+                      borderColor: options.bcid === sym ? '#166ee1' : '#cbd5e1',
+                      background: options.bcid === sym ? '#eef5ff' : '#ffffff',
+                      color: options.bcid === sym ? '#166ee1' : '#334155',
                     }}
                   >
                     {symdesc[sym]?.desc || sym}
@@ -845,9 +845,9 @@ export const BarcodeDesigner: React.FC<BarcodeDesignerProps> = ({
                       className="bbg-btn bbg-btn-sm"
                       style={{
                         padding: 0,
-                        borderColor: textSlot === n ? '#2563eb' : '#e2e8f0',
-                        background: textSlot === n ? '#eff6ff' : '#ffffff',
-                        color: textSlot === n ? '#1d4ed8' : '#475569',
+                        borderColor: textSlot === n ? '#166ee1' : '#e2e5ea',
+                        background: textSlot === n ? '#eef5ff' : '#ffffff',
+                        color: textSlot === n ? '#166ee1' : '#475569',
                       }}
                     >
                       T{n}

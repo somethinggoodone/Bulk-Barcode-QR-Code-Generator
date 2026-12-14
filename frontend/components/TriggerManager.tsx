@@ -8,9 +8,10 @@ import {
   Copy,
   Check,
   Clock,
-  PauseCircle,
-  PlayCircle,
   Code2,
+  ChevronDown,
+  ChevronRight,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   AutomationRunLog,
@@ -19,6 +20,7 @@ import {
   TriggerEventType,
   TriggerRule,
 } from '../types';
+import { isBuiltInFont } from '../fonts';
 
 interface TriggerManagerProps {
   table: Table;
@@ -69,6 +71,7 @@ export const TriggerManager: React.FC<TriggerManagerProps> = ({
     table.getPrimaryFieldIfExists()?.name || table.fields[0]?.name || 'Name';
 
   const [showNewForm, setShowNewForm] = useState(false);
+  const [showOptionalScript, setShowOptionalScript] = useState(false);
   const [name, setName] = useState('Auto-Generate Barcode on New Row');
   const [eventType, setEventType] = useState<TriggerEventType>('record_created');
   const [presetId, setPresetId] = useState(activePreset.id);
@@ -177,14 +180,52 @@ if (!recordId || !sourceValue) {
     }
   };
 
+  const customFontsInTriggers = useMemo(() => {
+    const referencedPresets = [
+      activePreset,
+      ...tableTriggers
+        .map((t) => tablePresets.find((p) => p.id === t.presetId))
+        .filter((p): p is BarcodePreset => Boolean(p)),
+    ];
+    const fonts = new Set<string>();
+    for (const preset of referencedPresets) {
+      const opts = preset.options;
+      if (opts.textfont && !isBuiltInFont(opts.textfont)) fonts.add(opts.textfont);
+      if (opts.addontextfont && !isBuiltInFont(opts.addontextfont)) fonts.add(opts.addontextfont);
+      for (let i = 1; i <= 9; i++) {
+        const val = (opts as Record<string, unknown>)[`text${i}font`];
+        if (typeof val === 'string' && val.trim() && !isBuiltInFont(val)) {
+          fonts.add(val.trim());
+        }
+      }
+    }
+    return Array.from(fonts);
+  }, [activePreset, tableTriggers, tablePresets]);
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      {customFontsInTriggers.length > 0 && (
+        <div className="bbg-alert bbg-alert-warn">
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+            <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 2 }} />
+            <div>
+              <strong>Font notice for Airtable Automations (&ldquo;Run a script&rdquo;):</strong>{' '}
+              Custom font{customFontsInTriggers.length > 1 ? 's' : ''}{' '}
+              <strong>{customFontsInTriggers.join(', ')}</strong> render inside this Extension, but
+              when running via an <strong>Airtable Automation (&ldquo;Run a script&rdquo;)</strong>{' '}
+              action, fonts other than <strong>OCR-A</strong> and <strong>OCR-B</strong> may revert
+              to <strong>OCR-A</strong> or <strong>OCR-B</strong>.
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="bbg-card">
         <div className="bbg-card-header">
           <div>
             <div style={{ fontWeight: 700, fontSize: 13 }}>Automatic Triggers</div>
             <div style={{ fontSize: 11, color: '#64748b' }}>
-              Active triggers watch <strong>{table.name}</strong> while open and map to Airtable Automations.
+              Switch any trigger ON to generate barcodes automatically on <strong>{table.name}</strong> while this extension is open.
             </div>
           </div>
           <button
@@ -203,7 +244,7 @@ if (!recordId || !sourceValue) {
               onSubmit={(e) => void handleAddTrigger(e)}
               style={{
                 border: '1px solid #cbd5e1',
-                background: '#f8fafc',
+                background: '#f7f8fa',
                 borderRadius: 8,
                 padding: 12,
                 display: 'flex',
@@ -400,7 +441,7 @@ if (!recordId || !sourceValue) {
               }}
             >
               No triggers configured for <strong>{table.name}</strong> yet. Click{' '}
-              <strong>New Trigger</strong> to automate barcode creation.
+              <strong>New Trigger</strong> to add one and toggle it ON.
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -410,7 +451,7 @@ if (!recordId || !sourceValue) {
                   <div
                     key={rule.id}
                     style={{
-                      border: '1px solid #e2e8f0',
+                      border: `1px solid ${rule.enabled ? '#bfdbfe' : '#e2e5ea'}`,
                       borderRadius: 8,
                       padding: '10px 12px',
                       display: 'flex',
@@ -418,35 +459,70 @@ if (!recordId || !sourceValue) {
                       justifyContent: 'space-between',
                       gap: 10,
                       flexWrap: 'wrap',
-                      background: rule.enabled ? '#ffffff' : '#f8fafc',
+                      background: rule.enabled ? '#ffffff' : '#f7f8fa',
                     }}
                   >
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <span style={{ fontWeight: 700, fontSize: 12.5 }}>{rule.name}</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                      {/* ON / OFF Switch */}
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={rule.enabled}
+                        aria-label={`Toggle ${rule.name}`}
+                        onClick={() => void handleToggle(rule.id)}
+                        style={{
+                          width: 40,
+                          height: 22,
+                          borderRadius: 999,
+                          border: 0,
+                          padding: 2,
+                          cursor: 'pointer',
+                          background: rule.enabled ? '#166ee1' : '#cbd5e1',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: rule.enabled ? 'flex-end' : 'flex-start',
+                          transition: 'background 150ms ease',
+                          flexShrink: 0,
+                        }}
+                      >
                         <span
                           style={{
-                            fontSize: 10,
-                            fontWeight: 700,
-                            padding: '2px 6px',
-                            borderRadius: 4,
-                            background: rule.enabled ? '#dcfce7' : '#e2e8f0',
-                            color: rule.enabled ? '#166534' : '#475569',
+                            width: 18,
+                            height: 18,
+                            borderRadius: '50%',
+                            background: '#ffffff',
+                            boxShadow: '0 1px 2px rgba(15,23,42,0.2)',
                           }}
-                        >
-                          {rule.enabled ? 'ACTIVE' : 'PAUSED'}
-                        </span>
-                      </div>
-                      <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
-                        {EVENT_LABELS[rule.eventType]}
-                        {rule.watchedFieldName ? ` (${rule.watchedFieldName})` : ''}
-                        {rule.conditionFieldName
-                          ? ` (${rule.conditionFieldName} ${OPERATOR_LABELS[rule.conditionOperator || 'is_not_empty'].toLowerCase()}${
-                              rule.conditionValue ? ` "${rule.conditionValue}"` : ''
-                            })`
-                          : ''}
-                        {' · '}Preset: <strong>{preset?.name || 'Default'}</strong>
-                        {' · '}Runs: {rule.runCount}
+                        />
+                      </button>
+
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <span style={{ fontWeight: 700, fontSize: 12.5 }}>{rule.name}</span>
+                          <span
+                            style={{
+                              fontSize: 10,
+                              fontWeight: 700,
+                              padding: '2px 6px',
+                              borderRadius: 4,
+                              background: rule.enabled ? '#dcfce7' : '#e2e5ea',
+                              color: rule.enabled ? '#166534' : '#475569',
+                            }}
+                          >
+                            {rule.enabled ? 'ON' : 'OFF'}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
+                          {EVENT_LABELS[rule.eventType]}
+                          {rule.watchedFieldName ? ` (${rule.watchedFieldName})` : ''}
+                          {rule.conditionFieldName
+                            ? ` (${rule.conditionFieldName} ${OPERATOR_LABELS[rule.conditionOperator || 'is_not_empty'].toLowerCase()}${
+                                rule.conditionValue ? ` "${rule.conditionValue}"` : ''
+                              })`
+                            : ''}
+                          {' · '}Preset: <strong>{preset?.name || 'Default'}</strong>
+                          {' · '}Runs: {rule.runCount}
+                        </div>
                       </div>
                     </div>
 
@@ -458,15 +534,7 @@ if (!recordId || !sourceValue) {
                         className="bbg-btn bbg-btn-sm"
                       >
                         <Play size={12} />
-                        <span>{testingRuleId === rule.id ? 'Running...' : 'Test Trigger'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleToggle(rule.id)}
-                        className="bbg-btn bbg-btn-sm"
-                        title={rule.enabled ? 'Pause trigger' : 'Activate trigger'}
-                      >
-                        {rule.enabled ? <PauseCircle size={13} /> : <PlayCircle size={13} />}
+                        <span>{testingRuleId === rule.id ? 'Running...' : 'Run Now'}</span>
                       </button>
                       <button
                         type="button"
@@ -485,45 +553,6 @@ if (!recordId || !sourceValue) {
         </div>
       </div>
 
-      {/* Headless Airtable Automation "Run a script" */}
-      <div className="bbg-card">
-        <div className="bbg-card-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <Code2 size={15} color="#1d4ed8" />
-            <div>
-              <div style={{ fontWeight: 700, fontSize: 13 }}>
-                Background Airtable Automation Script
-              </div>
-              <div style={{ fontSize: 11, color: '#64748b' }}>
-                Paste into Airtable Automations → Run a script for 24/7 execution when the extension is closed (also saved at{' '}
-                <code className="bbg-mono">automation/barcodeTriggerScript.ts</code>).
-              </div>
-            </div>
-          </div>
-          <button type="button" onClick={() => void handleCopySnippet()} className="bbg-btn bbg-btn-sm">
-            {copiedScript ? <Check size={13} color="#059669" /> : <Copy size={13} />}
-            <span>{copiedScript ? 'Copied' : 'Copy Script'}</span>
-          </button>
-        </div>
-        <div className="bbg-card-body">
-          <pre
-            className="bbg-mono"
-            style={{
-              margin: 0,
-              background: '#0f172a',
-              color: '#e2e8f0',
-              borderRadius: 8,
-              padding: 12,
-              fontSize: 11,
-              overflowX: 'auto',
-              lineHeight: 1.5,
-            }}
-          >
-            {automationSnippet}
-          </pre>
-        </div>
-      </div>
-
       {/* Execution History */}
       <div className="bbg-card">
         <div className="bbg-card-header">
@@ -535,7 +564,7 @@ if (!recordId || !sourceValue) {
         <div className="bbg-card-body">
           {logs.length === 0 ? (
             <div style={{ fontSize: 12, color: '#64748b' }}>
-              No runs recorded yet. Execute a batch job or test a trigger rule above.
+              No runs recorded yet. Toggle a trigger ON or click Run Now above.
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -583,6 +612,61 @@ if (!recordId || !sourceValue) {
             </div>
           )}
         </div>
+      </div>
+
+      {/* Optional Airtable Automation ("Run a script") (collapsed by default) */}
+      <div className="bbg-card">
+        <button
+          type="button"
+          onClick={() => setShowOptionalScript((v) => !v)}
+          className="bbg-card-header"
+          style={{
+            width: '100%',
+            border: 0,
+            borderBottom: showOptionalScript ? '1px solid #e2e5ea' : 0,
+            cursor: 'pointer',
+            textAlign: 'left',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Code2 size={15} color="#64748b" />
+            <div>
+              <div style={{ fontWeight: 600, fontSize: 12.5, color: '#334155' }}>
+                Optional: Airtable Automation (&ldquo;Run a script&rdquo;) when extension is closed
+              </div>
+              <div style={{ fontSize: 11, color: '#64748b' }}>
+                Not required while the extension is open—use only in Airtable Automations when rows arrive from Forms or API while closed.
+              </div>
+            </div>
+          </div>
+          {showOptionalScript ? <ChevronDown size={15} color="#64748b" /> : <ChevronRight size={15} color="#64748b" />}
+        </button>
+
+        {showOptionalScript && (
+          <div className="bbg-card-body">
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <button type="button" onClick={() => void handleCopySnippet()} className="bbg-btn bbg-btn-sm">
+                {copiedScript ? <Check size={13} color="#059669" /> : <Copy size={13} />}
+                <span>{copiedScript ? 'Copied' : 'Copy Script'}</span>
+              </button>
+            </div>
+            <pre
+              className="bbg-mono"
+              style={{
+                margin: 0,
+                background: '#0f172a',
+                color: '#e2e8f0',
+                borderRadius: 8,
+                padding: 12,
+                fontSize: 11,
+                overflowX: 'auto',
+                lineHeight: 1.5,
+              }}
+            >
+              {automationSnippet}
+            </pre>
+          </div>
+        )}
       </div>
     </div>
   );

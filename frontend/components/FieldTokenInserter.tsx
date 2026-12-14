@@ -112,9 +112,9 @@ export const FieldTokenInserter: React.FC<FieldTokenInserterProps> = ({
             width: 26,
             height: 26,
             padding: 0,
-            borderColor: '#bfdbfe',
-            background: '#eff6ff',
-            color: '#1d4ed8',
+            borderColor: '#c7dcf9',
+            background: '#eef5ff',
+            color: '#166ee1',
           }}
         >
           <Plus size={13} />
@@ -158,7 +158,7 @@ export const FieldTokenInserter: React.FC<FieldTokenInserterProps> = ({
                     onClick={() => insertToken(`{${f.name}}`)}
                     className="bbg-list-item"
                   >
-                    <span className="bbg-mono" style={{ color: '#1d4ed8', fontWeight: 600 }}>
+                    <span className="bbg-mono" style={{ color: '#166ee1', fontWeight: 600 }}>
                       {`{${f.name}}`}
                     </span>
                     <span style={{ fontSize: 11, color: '#94a3b8' }}>{f.type}</span>

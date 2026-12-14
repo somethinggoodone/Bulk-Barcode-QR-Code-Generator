@@ -5,6 +5,7 @@ import {
   useBase,
   useGlobalConfig,
   useRecords,
+  useViewport,
 } from '@airtable/blocks/base/ui';
 import {
   FieldType,
@@ -12,7 +13,7 @@ import {
   type Table,
   type View,
 } from '@airtable/blocks/base/models';
-import { QrCode, Layers, Zap, Sliders } from 'lucide-react';
+import { QrCode, Layers, Zap, Sliders, Maximize2, Minimize2 } from 'lucide-react';
 import {
   AutomationRunLog,
   BarcodePreset,
@@ -100,6 +101,7 @@ const ExtensionWorkspace: React.FC<WorkspaceProps> = ({
   onSelectView,
 }) => {
   const globalConfig = useGlobalConfig();
+  const viewport = useViewport();
   const activeView: View | null = useMemo(
     () => (selectedViewId ? table.getViewByIdIfExists(selectedViewId) : null),
     [table, selectedViewId]
@@ -299,11 +301,22 @@ const ExtensionWorkspace: React.FC<WorkspaceProps> = ({
       (r) => r.enabled && r.tableId === table.id
     );
     const currentSnapshots = new Map<string, string>();
-    const watchedFields = activeRules
-      .map((r) => r.watchedFieldName || r.conditionFieldName)
-      .filter((name): name is string => Boolean(name))
-      .map((name) => table.getFieldByNameIfExists(name))
-      .filter((f): f is NonNullable<typeof f> => Boolean(f));
+    const fieldMap = new Map<string, NonNullable<ReturnType<Table['getFieldByNameIfExists']>>>();
+
+    for (const r of activeRules) {
+      const explicitName = r.watchedFieldName || r.conditionFieldName;
+      if (explicitName) {
+        const f = table.getFieldByNameIfExists(explicitName);
+        if (f) fieldMap.set(f.id, f);
+      }
+      const preset = presets.find((p) => p.id === r.presetId) || activePreset;
+      const matches = String(preset.options.text || '').matchAll(/\{\{?\s*([^{}]+?)\s*\}?\}/g);
+      for (const m of matches) {
+        const tokenField = table.getFieldByNameIfExists(m[1].trim());
+        if (tokenField) fieldMap.set(tokenField.id, tokenField);
+      }
+    }
+    const watchedFields = Array.from(fieldMap.values());
 
     for (const rec of records) {
       const fingerprint = watchedFields
@@ -343,7 +356,18 @@ const ExtensionWorkspace: React.FC<WorkspaceProps> = ({
 
     void (async () => {
       for (const rule of activeRules) {
-        if (rule.eventType === 'record_created' && newRecords.length > 0) {
+        if (rule.eventType === 'record_created') {
+          const candidates = rule.overwriteExisting
+            ? newRecords
+            : [...newRecords, ...updatedRecords];
+          if (candidates.length > 0) {
+            await executeRuleOnRecords(rule, candidates);
+          }
+        } else if (
+          rule.eventType === 'record_enters_view' &&
+          (!rule.viewId || activeView?.id === rule.viewId) &&
+          newRecords.length > 0
+        ) {
           await executeRuleOnRecords(rule, newRecords);
         } else if (
           (rule.eventType === 'field_updated' ||
@@ -354,58 +378,100 @@ const ExtensionWorkspace: React.FC<WorkspaceProps> = ({
         }
       }
     })();
-  }, [records, storedTriggers, table, executeRuleOnRecords]);
+  }, [records, storedTriggers, table, activeView, presets, activePreset, executeRuleOnRecords]);
+
+  // Scheduled triggers polling while extension is open
+  useEffect(() => {
+    const scheduledRules = storedTriggers.filter(
+      (r) => r.enabled && r.tableId === table.id && r.eventType === 'scheduled'
+    );
+    if (scheduledRules.length === 0) return;
+
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      void (async () => {
+        for (const rule of scheduledRules) {
+          const intervalMs =
+            rule.scheduleInterval === '15m'
+              ? 15 * 60 * 1000
+              : rule.scheduleInterval === 'daily'
+              ? 24 * 60 * 60 * 1000
+              : 60 * 60 * 1000;
+          const last = rule.lastTriggeredAt ? Date.parse(rule.lastTriggeredAt) : 0;
+          if (!last || now - last >= intervalMs) {
+            await executeRuleOnRecords(rule, records);
+          }
+        }
+      })();
+    }, 60 * 1000);
+
+    return () => window.clearInterval(timer);
+  }, [storedTriggers, table.id, records, executeRuleOnRecords]);
 
   return (
     <div className="bbg-shell">
       <header className="bbg-header bbg-no-print">
         <div className="bbg-brand">
           <div className="bbg-brand-icon">
-            <QrCode size={18} />
+            <QrCode size={14} />
           </div>
-          <div>
-            <h1 className="bbg-brand-title">Bulk Barcode & QR Code Generator</h1>
-            <div className="bbg-brand-sub">
-              Design barcodes, process rows in bulk, and automate triggers
-            </div>
-          </div>
+          <h1 className="bbg-brand-title">Bulk Barcode & QR Code Generator</h1>
         </div>
 
-        <nav className="bbg-tabs">
+        <div className="bbg-header-actions">
           <button
             type="button"
-            onClick={() => setTab('designer')}
-            className={`bbg-tab ${tab === 'designer' ? 'active' : ''}`}
+            onClick={() => {
+              if (viewport.isFullscreen) {
+                viewport.exitFullscreen();
+              } else {
+                viewport.enterFullscreenIfPossible();
+              }
+            }}
+            className="bbg-btn bbg-btn-sm"
+            title={viewport.isFullscreen ? 'Exit fullscreen' : 'Expand workspace'}
           >
-            <Sliders size={13} />
-            <span>Designer</span>
+            {viewport.isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+            <span>{viewport.isFullscreen ? 'Collapse' : 'Expand'}</span>
           </button>
-          <button
-            type="button"
-            onClick={() => setTab('batch')}
-            className={`bbg-tab ${tab === 'batch' ? 'active' : ''}`}
-          >
-            <Layers size={13} />
-            <span>Bulk Process</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('triggers')}
-            className={`bbg-tab ${tab === 'triggers' ? 'active' : ''}`}
-          >
-            <Zap size={13} />
-            <span>Auto Triggers</span>
-          </button>
-        </nav>
+        </div>
       </header>
 
+      <nav className="bbg-tabs bbg-no-print">
+        <button
+          type="button"
+          onClick={() => setTab('designer')}
+          className={`bbg-tab ${tab === 'designer' ? 'active' : ''}`}
+        >
+          <Sliders size={13} />
+          <span>Designer</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('batch')}
+          className={`bbg-tab ${tab === 'batch' ? 'active' : ''}`}
+        >
+          <Layers size={13} />
+          <span>Bulk Process</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('triggers')}
+          className={`bbg-tab ${tab === 'triggers' ? 'active' : ''}`}
+        >
+          <Zap size={13} />
+          <span>Auto Triggers</span>
+        </button>
+      </nav>
+
       <div className="bbg-context-bar bbg-no-print">
-        <div>
-          <label className="bbg-label">Airtable Table</label>
+        <div className="bbg-context-field">
+          <span className="bbg-context-tag">Table</span>
           <select
             value={table.id}
             onChange={(e) => onSelectTable(e.target.value)}
             className="bbg-select"
+            style={{ height: 28, fontSize: 12 }}
           >
             {tables.map((t) => (
               <option key={t.id} value={t.id}>
@@ -415,14 +481,15 @@ const ExtensionWorkspace: React.FC<WorkspaceProps> = ({
           </select>
         </div>
 
-        <div>
-          <label className="bbg-label">Active View</label>
+        <div className="bbg-context-field">
+          <span className="bbg-context-tag">View</span>
           <select
             value={activeView?.id || ''}
             onChange={(e) => onSelectView(e.target.value)}
             className="bbg-select"
+            style={{ height: 28, fontSize: 12 }}
           >
-            <option value="">All records in table</option>
+            <option value="">All records</option>
             {table.views.map((v) => (
               <option key={v.id} value={v.id}>
                 {v.name}
