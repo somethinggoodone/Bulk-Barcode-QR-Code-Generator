@@ -22,7 +22,7 @@ import {
   TriggerRule,
 } from './types';
 import { EXTENSION_CSS } from './styles';
-import { renderBarcodePngBlob } from './barcodeEngine';
+import { renderBarcodePngBlob, resolveAirtablePattern } from './barcodeEngine';
 import { BarcodeDesigner } from './components/BarcodeDesigner';
 import { BatchRunner } from './components/BatchRunner';
 import { TriggerManager } from './components/TriggerManager';
@@ -199,16 +199,29 @@ const ExtensionWorkspace: React.FC<WorkspaceProps> = ({
     await setGlobalSafe(KEY_PRESETS, next);
   };
 
+  const triggersRef = useRef(storedTriggers);
+  triggersRef.current = storedTriggers;
+  const logsRef = useRef(storedLogs);
+  logsRef.current = storedLogs;
+
+  const inFlightUploadsRef = useRef<Set<string>>(new Set());
+  const recentUploadsRef = useRef<Map<string, number>>(new Map());
+
   const handleLogRun = useCallback(
     async (log: AutomationRunLog) => {
-      const next = [log, ...storedLogs].slice(0, 40);
+      const next = [log, ...logsRef.current].slice(0, 40);
+      logsRef.current = next;
       await setGlobalSafe(KEY_LOGS, next);
     },
-    [setGlobalSafe, storedLogs]
+    [setGlobalSafe]
   );
 
   const executeRuleOnRecords = useCallback(
-    async (rule: TriggerRule, candidateRecords: AirtableRecord[]) => {
+    async (
+      rule: TriggerRule,
+      candidateRecords: AirtableRecord[],
+      options?: { isManual?: boolean }
+    ) => {
       const preset = presets.find((p) => p.id === rule.presetId) || activePreset;
       const attField =
         (preset.targetAttachmentFieldId &&
@@ -233,46 +246,87 @@ const ExtensionWorkspace: React.FC<WorkspaceProps> = ({
         return;
       }
 
-      const matched = candidateRecords.filter((rec) => {
+      const now = Date.now();
+      const matched = candidateRecords.filter((rec, idx) => {
         if (!recordMatchesRule(rec, table, rule)) return false;
+
+        const opKey = `${attField.id}:${rec.id}`;
+        if (inFlightUploadsRef.current.has(opKey)) return false;
+
         if (!rule.overwriteExisting) {
           const existing = rec.getCellValue(attField);
           if (Array.isArray(existing) && existing.length > 0) return false;
+          const lastUploaded = recentUploadsRef.current.get(opKey) || 0;
+          if (!options?.isManual && now - lastUploaded < 12000) return false;
         }
+
+        const evaluated = resolveAirtablePattern(
+          String(preset.options.text || ''),
+          rec,
+          table,
+          idx + 1
+        ).trim();
+        if (!evaluated && !options?.isManual) {
+          // Skip blank newly-added rows silently until source field has a value
+          return false;
+        }
+
         return true;
       });
 
       if (matched.length === 0) return;
 
+      const lockedKeys: string[] = [];
+      for (const rec of matched) {
+        const opKey = `${attField.id}:${rec.id}`;
+        inFlightUploadsRef.current.add(opKey);
+        lockedKeys.push(opKey);
+      }
+
       let succeeded = 0;
-      for (let i = 0; i < matched.length; i++) {
-        const rec = matched[i];
-        try {
-          if (!table.hasPermissionToUploadAttachmentBlobs(rec, attField)) continue;
-          const rendered = await renderBarcodePngBlob(preset.options, rec, table, i + 1);
-          if (rule.overwriteExisting) {
-            const existing = rec.getCellValue(attField);
-            if (Array.isArray(existing) && existing.length > 0) {
-              const clearPayload = [{ id: rec.id, fields: { [attField.id]: [] } }];
-              if (table.hasPermissionToUpdateRecords(clearPayload)) {
-                await table.updateRecordsAsync(clearPayload);
+      try {
+        for (let i = 0; i < matched.length; i++) {
+          const rec = matched[i];
+          const opKey = `${attField.id}:${rec.id}`;
+          try {
+            if (!table.hasPermissionToUploadAttachmentBlobs(rec, attField)) continue;
+
+            if (!rule.overwriteExisting) {
+              const latestExisting = rec.getCellValue(attField);
+              if (Array.isArray(latestExisting) && latestExisting.length > 0) continue;
+            }
+
+            const rendered = await renderBarcodePngBlob(preset.options, rec, table, i + 1);
+            if (rule.overwriteExisting) {
+              const existing = rec.getCellValue(attField);
+              if (Array.isArray(existing) && existing.length > 0) {
+                const clearPayload = [{ id: rec.id, fields: { [attField.id]: [] } }];
+                if (table.hasPermissionToUpdateRecords(clearPayload)) {
+                  await table.updateRecordsAsync(clearPayload);
+                }
               }
             }
+            await table.uploadAttachmentBlobsToRecordAsync(rec, attField, [
+              { blob: rendered.blob, filename: rendered.filename },
+            ]);
+            recentUploadsRef.current.set(opKey, Date.now());
+            succeeded++;
+          } catch {
+            // continue remaining records
           }
-          await table.uploadAttachmentBlobsToRecordAsync(rec, attField, [
-            { blob: rendered.blob, filename: rendered.filename },
-          ]);
-          succeeded++;
-        } catch {
-          // continue remaining records
+        }
+      } finally {
+        for (const opKey of lockedKeys) {
+          inFlightUploadsRef.current.delete(opKey);
         }
       }
 
-      const updatedTriggers = storedTriggers.map((t) =>
+      const updatedTriggers = triggersRef.current.map((t) =>
         t.id === rule.id
           ? { ...t, runCount: t.runCount + 1, lastTriggeredAt: new Date().toISOString() }
           : t
       );
+      triggersRef.current = updatedTriggers;
       await setGlobalSafe(KEY_TRIGGERS, updatedTriggers);
 
       await handleLogRun({
@@ -289,12 +343,17 @@ const ExtensionWorkspace: React.FC<WorkspaceProps> = ({
         summary: `Generated ${succeeded}/${matched.length} barcode attachment(s) in "${attField.name}".`,
       });
     },
-    [presets, activePreset, table, storedTriggers, setGlobalSafe, handleLogRun]
+    [presets, activePreset, table, setGlobalSafe, handleLogRun]
   );
 
   // Live reactive watcher for new records or watched field edits while extension is open
   const prevSnapshotsRef = useRef<Map<string, string>>(new Map());
   const initializedTableRef = useRef<string>('');
+  const pendingNewIdsRef = useRef<Set<string>>(new Set());
+  const pendingUpdatedIdsRef = useRef<Set<string>>(new Set());
+  const debounceTimerRef = useRef<number | null>(null);
+  const latestRecordsRef = useRef(records);
+  latestRecordsRef.current = records;
 
   useEffect(() => {
     const activeRules = storedTriggers.filter(
@@ -328,6 +387,8 @@ const ExtensionWorkspace: React.FC<WorkspaceProps> = ({
     if (initializedTableRef.current !== table.id) {
       initializedTableRef.current = table.id;
       prevSnapshotsRef.current = currentSnapshots;
+      pendingNewIdsRef.current.clear();
+      pendingUpdatedIdsRef.current.clear();
       return;
     }
 
@@ -337,47 +398,67 @@ const ExtensionWorkspace: React.FC<WorkspaceProps> = ({
     }
 
     const prevMap = prevSnapshotsRef.current;
-    const newRecords: AirtableRecord[] = [];
-    const updatedRecords: AirtableRecord[] = [];
+    let detectedChanges = false;
 
     for (const rec of records) {
       const prevFp = prevMap.get(rec.id);
       const currFp = currentSnapshots.get(rec.id) || '';
       if (prevFp === undefined) {
-        newRecords.push(rec);
+        pendingNewIdsRef.current.add(rec.id);
+        detectedChanges = true;
       } else if (prevFp !== currFp) {
-        updatedRecords.push(rec);
+        pendingUpdatedIdsRef.current.add(rec.id);
+        detectedChanges = true;
       }
     }
 
     prevSnapshotsRef.current = currentSnapshots;
 
-    if (newRecords.length === 0 && updatedRecords.length === 0) return;
+    if (!detectedChanges) return;
 
-    void (async () => {
-      for (const rule of activeRules) {
-        if (rule.eventType === 'record_created') {
-          const candidates = rule.overwriteExisting
-            ? newRecords
-            : [...newRecords, ...updatedRecords];
-          if (candidates.length > 0) {
-            await executeRuleOnRecords(rule, candidates);
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+    }
+
+    debounceTimerRef.current = window.setTimeout(() => {
+      debounceTimerRef.current = null;
+      const newIds = new Set(pendingNewIdsRef.current);
+      const updatedIds = new Set(pendingUpdatedIdsRef.current);
+      pendingNewIdsRef.current.clear();
+      pendingUpdatedIdsRef.current.clear();
+
+      const currentRecords = latestRecordsRef.current;
+      const newRecords = currentRecords.filter((r) => newIds.has(r.id));
+      const updatedRecords = currentRecords.filter((r) => updatedIds.has(r.id) && !newIds.has(r.id));
+      const latestActiveRules = triggersRef.current.filter(
+        (r) => r.enabled && r.tableId === table.id
+      );
+
+      void (async () => {
+        for (const rule of latestActiveRules) {
+          if (rule.eventType === 'record_created') {
+            const candidates = rule.overwriteExisting
+              ? newRecords
+              : [...newRecords, ...updatedRecords];
+            if (candidates.length > 0) {
+              await executeRuleOnRecords(rule, candidates);
+            }
+          } else if (
+            rule.eventType === 'record_enters_view' &&
+            (!rule.viewId || activeView?.id === rule.viewId) &&
+            newRecords.length > 0
+          ) {
+            await executeRuleOnRecords(rule, newRecords);
+          } else if (
+            (rule.eventType === 'field_updated' ||
+              rule.eventType === 'record_matches_condition') &&
+            (newRecords.length > 0 || updatedRecords.length > 0)
+          ) {
+            await executeRuleOnRecords(rule, [...newRecords, ...updatedRecords]);
           }
-        } else if (
-          rule.eventType === 'record_enters_view' &&
-          (!rule.viewId || activeView?.id === rule.viewId) &&
-          newRecords.length > 0
-        ) {
-          await executeRuleOnRecords(rule, newRecords);
-        } else if (
-          (rule.eventType === 'field_updated' ||
-            rule.eventType === 'record_matches_condition') &&
-          (newRecords.length > 0 || updatedRecords.length > 0)
-        ) {
-          await executeRuleOnRecords(rule, [...newRecords, ...updatedRecords]);
         }
-      }
-    })();
+      })();
+    }, 650);
   }, [records, storedTriggers, table, activeView, presets, activePreset, executeRuleOnRecords]);
 
   // Scheduled triggers polling while extension is open
@@ -538,7 +619,9 @@ const ExtensionWorkspace: React.FC<WorkspaceProps> = ({
             triggers={storedTriggers}
             logs={storedLogs}
             onSaveTriggers={(next) => setGlobalSafe(KEY_TRIGGERS, next)}
-            onTestTrigger={(rule) => executeRuleOnRecords(rule, records.slice(0, 25))}
+            onTestTrigger={(rule) =>
+              executeRuleOnRecords(rule, records.slice(0, 25), { isManual: true })
+            }
           />
         )}
       </main>
